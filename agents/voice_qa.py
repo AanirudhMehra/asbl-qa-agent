@@ -67,6 +67,22 @@ def score_call(call: dict, kb: str, agent_prompt: str) -> dict:
             "evaluated_at":      datetime.now().isoformat(),
         }
 
+    # ── Spam detection (tag only — never skip) ───────────────────────────────
+    # A call is spam if: wrong number, completely silent, or zero real-estate intent
+    # We detect this by checking transcript length and content heuristics.
+    # is_spam is set but evaluation still runs → Anandita gets PASS/FAIL regardless.
+    turn_count  = len(call.get("transcript", []))
+    caller_text = " ".join(
+        t.get("text", "") for t in call.get("transcript", [])
+        if t.get("speaker") != "Anandita"
+    ).strip()
+    is_spam = (
+        turn_count <= 2 and len(caller_text) < 20
+    ) or any(kw in caller_text.lower() for kw in [
+        "wrong number", "galat number", "wrong num",
+        "hello hello hello", "test test", "spam"
+    ])
+
     # System message = static KB + agent prompt (cached by KV cache — sent once per batch)
     # User message   = only the transcript + metadata (~500-1000 tokens, changes every call)
     system_msg = f"""{agent_prompt}
@@ -103,6 +119,7 @@ Return ONLY the JSON. Nothing else."""
     result["conversation_date"] = conversation_date
     result["evaluated_at"]      = datetime.now().isoformat()
     result["confidence"]        = result.get("confidence", 0.5)
+    result["is_spam"]           = is_spam
     return result
 
 

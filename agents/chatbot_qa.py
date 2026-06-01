@@ -188,22 +188,14 @@ def score_conversation(conversation: dict, kb: str, agent_prompt: str,
     identity = get_identity_fields(client, conversation)
 
     # ── Layer 1: Regex spam filter (zero LLM cost) ───────────────────────────
+    # Tag is_spam but DO NOT skip — still evaluate so we get PASS/FAIL
     user_flags = flag_conversation(conversation.get("conversationDepth", []))
-    if user_flags:
+    is_spam_l1 = bool(user_flags)
+    if is_spam_l1:
         flag_types = list({f["type"] for f in user_flags})
-        print(f"[Chatbot QA] SPAM_FILTERED — {conversation_id} ({', '.join(flag_types)})")
-        return {
-            "conversation_id":  conversation_id,
-            "status":           "SKIPPED",
-            "skip_reason":      "SPAM_FILTERED",
-            "user_flags":       user_flags,
-            "turn_count":       conversation.get("turnCount", 0),
-            "conversation_date": conversation_date,
-            "evaluated_at":     datetime.now().isoformat(),
-            **identity,
-        }
+        print(f"[Chatbot QA] SPAM_TAGGED — {conversation_id} ({', '.join(flag_types)}) — evaluating anyway")
 
-    # ── Pre-filter: skip greetings and spam (LLM classifier) ────────────────
+    # ── Pre-filter: skip greetings only; tag spam (LLM classifier) ──────────
     label = classify_conversation(conversation_text)
     if label == "greeting":
         return {
@@ -215,16 +207,8 @@ def score_conversation(conversation: dict, kb: str, agent_prompt: str,
             "evaluated_at":     datetime.now().isoformat(),
             **identity,
         }
-    if label == "spam":
-        return {
-            "conversation_id":  conversation_id,
-            "status":           "SKIPPED",
-            "reason":           "Spam / off-topic — not a real estate conversation",
-            "turn_count":       conversation.get("turnCount", 0),
-            "conversation_date": conversation_date,
-            "evaluated_at":     datetime.now().isoformat(),
-            **identity,
-        }
+    # spam label → tag it but continue to evaluation
+    is_spam_l2 = (label == "spam")
 
     # Fetch event-based signals for this session
     signals = get_session_signals(client, session_id) if client else {}
@@ -274,6 +258,9 @@ Return ONLY the JSON. Nothing else."""
     result["visitor_id"]        = identity.get("visitor_id")
     result["lead_id"]           = identity.get("lead_id")
     result["phone_number"]      = identity.get("phone_number")
+    # Spam tagging — is_spam: true if Layer 1 regex or Layer 2 LLM flagged it
+    result["is_spam"]           = is_spam_l1 or is_spam_l2
+    result["spam_flags"]        = user_flags if is_spam_l1 else []
     # Layer 2: LLM may return user_flags for flagged user messages it noticed
     if "user_flags" not in result:
         result["user_flags"] = []
