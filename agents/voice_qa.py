@@ -10,7 +10,7 @@ load_dotenv(os.path.join(os.path.dirname(__file__), '..', '.env'))
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 from notifier import notify
-from llm import ask_json, ask
+from llm import ask_json
 from db import save_voice_result, already_evaluated, get_db
 
 MONGO_URI    = os.getenv("MONGO_URI_PROD")  # read-only from prod
@@ -34,43 +34,10 @@ def load_knowledge_base() -> str:
 
 def format_transcript(transcript: list) -> str:
     lines = []
-    for turn in transcript:
+    for i, turn in enumerate(transcript):
         speaker = "Anandita" if turn.get("speaker") == "Anandita" else "Caller"
-        lines.append(f"{speaker}: {turn.get('text', '').strip()}")
+        lines.append(f"[Turn {i}] {speaker}: {turn.get('text', '').strip()}")
     return "\n".join(lines)
-
-
-def classify_call(transcript_text: str) -> str:
-    """
-    Pre-filter: classify the call before sending to the full evaluator.
-    Returns one of:
-      "greeting"  — call is just a hello / immediate hang-up, nothing evaluable
-      "spam"      — wrong number, silent call, or completely unrelated content
-      "evaluate"  — real call that should be evaluated
-
-    Uses a single tiny LLM call. Defaults to "evaluate" on any failure so we
-    never accidentally skip a real call.
-    """
-    system_msg = """Classify voice call transcripts in one word.
-
-Rules:
-- Reply "greeting" if the entire call is just a hello / immediate hang-up with nothing asked.
-- Reply "spam" if this is a wrong number, silent call, or completely unrelated to real estate.
-- Reply "evaluate" for everything else — any property question, inquiry, or real intent, even if short.
-
-Reply with exactly one word: greeting, spam, or evaluate."""
-
-    user_msg = f"Transcript:\n{transcript_text[:600]}"
-
-    try:
-        # Use ask() not ask_json() — model returns a plain word, not JSON
-        raw = ask(user_msg, expect_json=False, system=system_msg).lower().strip()
-        for word in ("greeting", "spam", "evaluate"):
-            if word in raw:
-                return word
-        return "evaluate"
-    except Exception:
-        return "evaluate"
 
 
 def score_call(call: dict, kb: str, agent_prompt: str) -> dict:
@@ -100,28 +67,21 @@ def score_call(call: dict, kb: str, agent_prompt: str) -> dict:
             "evaluated_at":      datetime.now().isoformat(),
         }
 
-    # Pre-filter: skip greetings and wrong-number calls before full evaluation
-    label = classify_call(transcript_text)
-    if label == "greeting":
-        return {
-            "call_sid":          call_sid,
-            "call_direction":    call_direction,
-            "status":            "SKIPPED",
-            "reason":            "Greeting / immediate hang-up — no evaluable content",
-            "phone_number":      phone_number,
-            "conversation_date": conversation_date,
-            "evaluated_at":      datetime.now().isoformat(),
-        }
-    if label == "spam":
-        return {
-            "call_sid":          call_sid,
-            "call_direction":    call_direction,
-            "status":            "SKIPPED",
-            "reason":            "Wrong number / silent / unrelated — not a real estate call",
-            "phone_number":      phone_number,
-            "conversation_date": conversation_date,
-            "evaluated_at":      datetime.now().isoformat(),
-        }
+    # ── Spam detection (tag only — never skip) ───────────────────────────────
+    # A call is spam if: wrong number, completely silent, or zero real-estate intent
+    # We detect this by checking transcript length and content heuristics.
+    # is_spam is set but evaluation still runs → Anandita gets PASS/FAIL regardless.
+    turn_count  = len(call.get("transcript", []))
+    caller_text = " ".join(
+        t.get("text", "") for t in call.get("transcript", [])
+        if t.get("speaker") != "Anandita"
+    ).strip()
+    is_spam = (
+        turn_count <= 2 and len(caller_text) < 20
+    ) or any(kw in caller_text.lower() for kw in [
+        "wrong number", "galat number", "wrong num",
+        "hello hello hello", "test test", "spam"
+    ])
 
     # System message = static KB + agent prompt (cached by KV cache — sent once per batch)
     # User message   = only the transcript + metadata (~500-1000 tokens, changes every call)
@@ -159,6 +119,7 @@ Return ONLY the JSON. Nothing else."""
     result["conversation_date"] = conversation_date
     result["evaluated_at"]      = datetime.now().isoformat()
     result["confidence"]        = result.get("confidence", 0.5)
+    result["is_spam"]           = is_spam
     return result
 
 

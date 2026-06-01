@@ -99,15 +99,17 @@ def run_pipeline(hours: int = INTERVAL_HOURS, at_time: datetime = None):
     pipeline_start = cron_time  # used for sheet window calculation
 
     results = {}
+    env = os.environ.copy()
+    env["PYTHONUNBUFFERED"] = "1"  # force line-by-line output from all subprocesses
     for name, script_args, accepts_hours in AGENTS:
-        cmd = [PYTHON] + script_args
+        cmd = [PYTHON, "-u"] + script_args
         if accepts_hours:
             cmd += [str(hours)]
             if at_time:
                 cmd += ["--until", at_time.isoformat()]
         log(f"▶  Starting {name}{'  (last ' + str(hours) + 'h)' if accepts_hours else ''}...")
         t0 = time.time()
-        result = subprocess.run(cmd, cwd=PROJECT_DIR, capture_output=False)
+        result = subprocess.run(cmd, cwd=PROJECT_DIR, capture_output=False, env=env)
         elapsed = round(time.time() - t0, 1)
         ok = result.returncode == 0
         results[name] = ok
@@ -126,7 +128,6 @@ def run_pipeline(hours: int = INTERVAL_HOURS, at_time: datetime = None):
         from db import get_db
         import pymongo
         from dotenv import load_dotenv
-        import os
         load_dotenv(os.path.join(PROJECT_DIR, ".env"))
 
         db = get_db()

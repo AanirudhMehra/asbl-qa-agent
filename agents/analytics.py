@@ -369,6 +369,14 @@ def conversion_checker(state: AnalyticsState) -> dict:
 
     scores = list(db["scores_overall"].find())
 
+    # Pre-fetch meta event counts per band in one aggregation (avoids N count_documents calls)
+    meta_counts_by_band = {b: 0 for b in BANDS}
+    for row in db["meta_conversion_events"].aggregate([
+        {"$group": {"_id": "$band.name", "count": {"$sum": 1}}}
+    ]):
+        if row["_id"] in meta_counts_by_band:
+            meta_counts_by_band[row["_id"]] = row["count"]
+
     # --- Band conversion rates ---
     band_data = {
         o["name"]: {b: {"total": 0, "converted": 0} for b in BANDS}
@@ -420,7 +428,7 @@ def conversion_checker(state: AnalyticsState) -> dict:
             converted = data["converted"]
             rate      = round(converted / total, 3) if total > 0 else 0.0
             threshold = by_band.get(band, 0.0)
-            meta_count = db["meta_conversion_events"].count_documents({"band.name": band})
+            meta_count = meta_counts_by_band.get(band, 0)
 
             band_results[oname][band] = {
                 "total_leads": total, "converted": converted,
@@ -447,20 +455,39 @@ def conversion_checker(state: AnalyticsState) -> dict:
     total_events = len(meta_events)
     led_to_visit = 0
 
+    # Bulk lookup — 2 queries instead of N per event
+    event_lead_ids  = [e["lead_id"]    for e in meta_events if e.get("lead_id")]
+    event_sess_ids  = [e["session_id"] for e in meta_events if not e.get("lead_id") and e.get("session_id")]
+
+    # resolve session_id → lead_id in one query
+    sess_to_lead = {
+        s["session_id"]: s["lead_id"]
+        for s in db["scores_session_wise"].find(
+            {"session_id": {"$in": event_sess_ids}, "lead_id": {"$exists": True}},
+            {"session_id": 1, "lead_id": 1}
+        )
+    } if event_sess_ids else {}
+
+    all_lead_ids = set(event_lead_ids)
+    for e in meta_events:
+        if not e.get("lead_id") and e.get("session_id"):
+            lid = sess_to_lead.get(e["session_id"])
+            if lid:
+                all_lead_ids.add(lid)
+
+    # fetch visit status for all leads in one query
+    visited_lead_ids = {
+        doc["lead_id"]
+        for doc in db["scores_overall"].find(
+            {"lead_id": {"$in": list(all_lead_ids)}, "milestones.has_visit_booked": True},
+            {"lead_id": 1}
+        )
+    } if all_lead_ids else set()
+
     for event in meta_events:
-        lead_id    = event.get("lead_id")
-        session_id = event.get("session_id")
-        query      = {}
-        if lead_id:
-            query["lead_id"] = lead_id
-        elif session_id:
-            session = db["scores_session_wise"].find_one({"session_id": session_id})
-            if session and session.get("lead_id"):
-                query["lead_id"] = session["lead_id"]
-        if query:
-            lead = db["scores_overall"].find_one(query)
-            if lead and lead.get("milestones", {}).get("has_visit_booked"):
-                led_to_visit += 1
+        lid = event.get("lead_id") or sess_to_lead.get(event.get("session_id", ""))
+        if lid and lid in visited_lead_ids:
+            led_to_visit += 1
 
     meta_accuracy = round(led_to_visit / total_events, 3) if total_events > 0 else 0
 
