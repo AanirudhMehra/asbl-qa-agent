@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 from notifier import notify
 from llm import ask_json, ask, get_token_usage, reset_token_counter
 from db import save_chatbot_result, already_evaluated, get_db, save_token_usage
+from transcript_verify import verify_and_fix_issues
 from spam_filter import flag_conversation
 
 MONGO_URI  = os.getenv("MONGO_URI_PROD")  # read-only from prod
@@ -251,6 +252,11 @@ Return ONLY the JSON. Nothing else."""
     before  = get_token_usage()
     result  = ask_json(user_msg, system=system_msg)
     after   = get_token_usage()
+
+    # Post-processing: verify every cited quote against the actual transcript
+    if result.get("issues"):
+        result["issues"] = verify_and_fix_issues(result["issues"], conversation_text)
+
     result["conversation_id"]   = conversation_id
     result["turn_count"]        = conversation.get("turnCount", 0)
     result["conversation_date"] = conversation_date

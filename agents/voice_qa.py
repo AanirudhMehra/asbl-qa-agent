@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 from notifier import notify
 from llm import ask_json, get_token_usage, reset_token_counter
 from db import save_voice_result, already_evaluated, get_db, save_token_usage
+from transcript_verify import verify_and_fix_issues
 
 MONGO_URI    = os.getenv("MONGO_URI_PROD")  # read-only from prod
 KB_FACTS     = os.path.join(os.path.dirname(__file__), '..', 'knowledge_base', 'anandita', 'project_facts.md')
@@ -113,6 +114,10 @@ Return ONLY the JSON. Nothing else."""
     before = get_token_usage()
     result = ask_json(user_msg, system=system_msg)
     after  = get_token_usage()
+
+    # Post-processing: verify every cited quote against the actual transcript
+    if result.get("issues"):
+        result["issues"] = verify_and_fix_issues(result["issues"], transcript_text)
     result["call_sid"]          = call_sid
     result["phone_number"]      = phone_number
     result["call_direction"]    = call_direction
