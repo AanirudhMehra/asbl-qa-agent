@@ -12,8 +12,8 @@ load_dotenv(os.path.join(os.path.dirname(__file__), '..', '.env'))
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 from notifier import notify
-from llm import ask_json, ask
-from db import save_chatbot_result, already_evaluated, get_db
+from llm import ask_json, ask, get_token_usage, reset_token_counter
+from db import save_chatbot_result, already_evaluated, get_db, save_token_usage
 from spam_filter import flag_conversation
 
 MONGO_URI  = os.getenv("MONGO_URI_PROD")  # read-only from prod
@@ -248,7 +248,9 @@ Evaluate the conversation above against the knowledge base.
 Follow all instructions in the system prompt exactly.
 Return ONLY the JSON. Nothing else."""
 
-    result = ask_json(user_msg, system=system_msg)
+    before  = get_token_usage()
+    result  = ask_json(user_msg, system=system_msg)
+    after   = get_token_usage()
     result["conversation_id"]   = conversation_id
     result["turn_count"]        = conversation.get("turnCount", 0)
     result["conversation_date"] = conversation_date
@@ -258,6 +260,10 @@ Return ONLY the JSON. Nothing else."""
     result["visitor_id"]        = identity.get("visitor_id")
     result["lead_id"]           = identity.get("lead_id")
     result["phone_number"]      = identity.get("phone_number")
+    result["token_usage"]       = {
+        "input":  after["input"]  - before["input"],
+        "output": after["output"] - before["output"],
+    }
     # Spam tagging — is_spam: true if Layer 1 regex or Layer 2 LLM flagged it
     result["is_spam"]           = is_spam_l1 or is_spam_l2
     result["spam_flags"]        = user_flags if is_spam_l1 else []
@@ -351,12 +357,17 @@ def batch(hours: int = 4, until: datetime = None):
         sort=[("createdAt", -1)]
     ))
 
+    reset_token_counter()
     kb           = load_knowledge_base()
     agent_prompt = load_agent_prompt()
     for conv in new_convs:
         run_on_new_conversation(conv, kb, agent_prompt, client)
 
-    print(f"[Chatbot QA] Done. Evaluated {len(new_convs)} new conversations.")
+    usage = get_token_usage()
+    cron_slot = until_iso[:16]
+    save_token_usage(cron_slot, "chatbot_qa", {**usage, "conversations": len(new_convs)})
+    print(f"[Chatbot QA] Done. Evaluated {len(new_convs)} new conversations. "
+          f"Tokens — input: {usage['input']:,}  output: {usage['output']:,}  calls: {usage['calls']}")
 
 
 if __name__ == "__main__":

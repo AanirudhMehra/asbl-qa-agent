@@ -56,6 +56,9 @@ def save_chatbot_result(result: dict):
         "turn_count":      result.get("turn_count"),
         "issues":          result.get("issues", []),
         "summary":         result.get("summary"),
+        "is_spam":         result.get("is_spam", False),
+        "spam_flags":      result.get("spam_flags", []),
+        "token_usage":     result.get("token_usage", {}),
         "evaluated_at":    result.get("evaluated_at", datetime.now().isoformat())
     }
     db["chatbot_qa"].insert_one(doc)
@@ -75,9 +78,29 @@ def save_voice_result(result: dict):
         "language_compliance":result.get("language_compliance"),
         "issues":             result.get("issues", []),
         "summary":            result.get("summary"),
+        "is_spam":            result.get("is_spam", False),
+        "token_usage":        result.get("token_usage", {}),
         "evaluated_at":       result.get("evaluated_at", datetime.now().isoformat())
     }
     db["voice_qa"].insert_one(doc)
+
+
+def save_token_usage(cron_slot: str, agent: str, stats: dict):
+    """
+    Save per-agent token usage for a cron slot.
+    Collection: token_usage
+    Schema: { cron_slot, agent, input_tokens, output_tokens, calls, conversations, recorded_at }
+    """
+    db = get_db()
+    db["token_usage"].insert_one({
+        "cron_slot":     cron_slot,
+        "agent":         agent,
+        "input_tokens":  stats.get("input", 0),
+        "output_tokens": stats.get("output", 0),
+        "calls":         stats.get("calls", 0),
+        "conversations": stats.get("conversations", 0),
+        "recorded_at":   datetime.now().isoformat(),
+    })
 
 
 def save_analytics_run(result: dict):

@@ -52,6 +52,28 @@ _CTX_LENGTH   = 12288  # override LM Studio's default 4096 — sized for chatbot
 
 
 # ════════════════════════════════════════════════════════════════════════════
+# TOKEN COUNTER  (global accumulator — reset per agent run)
+# ════════════════════════════════════════════════════════════════════════════
+
+_token_counter = {"input": 0, "output": 0, "calls": 0}
+
+def get_token_usage() -> dict:
+    """Return a copy of the current accumulated token counts."""
+    return dict(_token_counter)
+
+def reset_token_counter():
+    """Reset token counter to zero (call at the start of each agent run)."""
+    _token_counter["input"]  = 0
+    _token_counter["output"] = 0
+    _token_counter["calls"]  = 0
+
+def _record_usage(input_tokens: int, output_tokens: int):
+    _token_counter["input"]  += input_tokens
+    _token_counter["output"] += output_tokens
+    _token_counter["calls"]  += 1
+
+
+# ════════════════════════════════════════════════════════════════════════════
 # BACKEND IMPLEMENTATIONS
 # ════════════════════════════════════════════════════════════════════════════
 
@@ -102,7 +124,10 @@ def _ask_lmstudio(prompt: str, system: str = None) -> str:
     }
     response = requests.post(_LM_URL, json=payload, timeout=45)
     response.raise_for_status()
-    return response.json()["choices"][0]["message"]["content"].strip()
+    data = response.json()
+    usage = data.get("usage", {})
+    _record_usage(usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0))
+    return data["choices"][0]["message"]["content"].strip()
 
 
 # ════════════════════════════════════════════════════════════════════════════
