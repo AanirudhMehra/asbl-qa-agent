@@ -10,8 +10,8 @@ load_dotenv(os.path.join(os.path.dirname(__file__), '..', '.env'))
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 from notifier import notify
-from llm import ask_json
-from db import save_voice_result, already_evaluated, get_db
+from llm import ask_json, get_token_usage, reset_token_counter
+from db import save_voice_result, already_evaluated, get_db, save_token_usage
 
 MONGO_URI    = os.getenv("MONGO_URI_PROD")  # read-only from prod
 KB_FACTS     = os.path.join(os.path.dirname(__file__), '..', 'knowledge_base', 'anandita', 'project_facts.md')
@@ -110,7 +110,9 @@ Evaluate the call above against the knowledge base.
 Follow all instructions in the system prompt exactly.
 Return ONLY the JSON. Nothing else."""
 
+    before = get_token_usage()
     result = ask_json(user_msg, system=system_msg)
+    after  = get_token_usage()
     result["call_sid"]          = call_sid
     result["phone_number"]      = phone_number
     result["call_direction"]    = call_direction
@@ -120,6 +122,10 @@ Return ONLY the JSON. Nothing else."""
     result["evaluated_at"]      = datetime.now().isoformat()
     result["confidence"]        = result.get("confidence", 0.5)
     result["is_spam"]           = is_spam
+    result["token_usage"]       = {
+        "input":  after["input"]  - before["input"],
+        "output": after["output"] - before["output"],
+    }
     return result
 
 
@@ -205,12 +211,17 @@ def batch(hours: int = 4, until: datetime = None):
         sort=[("started_at", -1)]
     ))
 
+    reset_token_counter()
     kb           = load_knowledge_base()
     agent_prompt = load_agent_prompt()
     for call in new_calls:
         run_on_new_call(call, kb, agent_prompt)
 
-    print(f"[Voice QA] Done. Evaluated {len(new_calls)} new calls.")
+    usage = get_token_usage()
+    cron_slot = until_iso[:16]
+    save_token_usage(cron_slot, "voice_qa", {**usage, "conversations": len(new_calls)})
+    print(f"[Voice QA] Done. Evaluated {len(new_calls)} new calls. "
+          f"Tokens — input: {usage['input']:,}  output: {usage['output']:,}  calls: {usage['calls']}")
 
 
 if __name__ == "__main__":
